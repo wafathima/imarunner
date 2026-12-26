@@ -1,0 +1,10 @@
+node_modules
+.next
+.env
+.git
+coverage
+backups
+public/uploads
+dump.rdb
+tests
+*.tsbuildinfo

@@ -1,0 +1,1455 @@
+// I’m a Runner — PostgreSQL schema
+// Conventions: snake_case table names via @@map, createdAt/updatedAt on mutable rows,
+// deletedAt for soft-deletable editorial entities. Generations are first-class rows and
+// are never overwritten by a newer generation.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────── Enums ───────────────────────────────
+
+enum DataOrigin {
+  DEMO_SEED // seeded editorial snapshot, pending verification
+  OFFICIAL // brand catalogue / press release
+  RETAILER // retailer API / affiliate feed
+  LAB // measured in a lab
+  EDITORIAL // editorial assessment
+  USER // user generated
+  MANUAL // manual admin entry
+}
+
+enum VerificationStatus {
+  VERIFIED
+  PENDING
+  UNVERIFIED
+  CONFLICT
+}
+
+enum PublishStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum ReleaseStatus {
+  RUMOURED
+  ANNOUNCED
+  UPCOMING
+  RELEASED
+  DISCONTINUED
+}
+
+enum Gender {
+  MEN
+  WOMEN
+  UNISEX
+}
+
+enum CushioningLevel {
+  MINIMAL
+  MODERATE
+  BALANCED
+  HIGH
+  MAX
+}
+
+enum StabilityLevel {
+  NEUTRAL
+  STABLE_NEUTRAL
+  STABILITY
+  MOTION_CONTROL
+}
+
+enum PlateType {
+  NONE
+  CARBON
+  NYLON
+  TPU
+  PEBAX
+  FIBERGLASS
+  OTHER
+}
+
+enum Surface {
+  ROAD
+  TRAIL
+  TRACK
+  TREADMILL
+  MIXED
+}
+
+enum Usage {
+  DAILY
+  LONG_RUN
+  TEMPO
+  RACE
+  RECOVERY
+  TRAIL
+  INTERVALS
+  BEGINNER
+}
+
+enum WidthOption {
+  NARROW
+  STANDARD
+  WIDE
+  EXTRA_WIDE
+}
+
+enum ListingStatus {
+  ACTIVE
+  UNAVAILABLE
+  BROKEN_LINK
+  PENDING_MATCH
+  REMOVED
+}
+
+enum DataSourceType {
+  BRAND_CATALOG
+  RETAILER_API
+  AFFILIATE_FEED
+  PRESS_RSS
+  THIRD_PARTY
+  MANUAL
+}
+
+enum ConnectorKind {
+  AMAZON_PAAPI
+  FLIPKART_AFFILIATE
+  PRODUCT_FEED
+  RSS
+  MANUAL
+}
+
+enum JobType {
+  PRODUCT_DISCOVERY
+  BRAND_MONITOR
+  PRICE_SYNC
+  STOCK_SYNC
+  LINK_VERIFICATION
+  REVIEW_SYNC
+  INTEGRATION_HEALTH
+  PRICE_ALERTS
+  SCHEDULED_PUBLISH
+  EMAIL_DISPATCH
+  STALE_DATA_SCAN
+  INSTAGRAM_SYNC
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+  SKIPPED_NOT_CONNECTED
+}
+
+enum JobTrigger {
+  SCHEDULED
+  MANUAL
+  RETRY
+}
+
+enum LogLevel {
+  DEBUG
+  INFO
+  WARN
+  ERROR
+}
+
+enum DiscoveryType {
+  NEW_PRODUCT
+  NEW_GENERATION
+  UPCOMING_RELEASE
+  NEW_COLOURWAY
+  SPEC_UPDATE
+  DESCRIPTION_UPDATE
+  DISCONTINUED
+  NEW_LISTING
+  PRICE_UPDATE
+  ANNOUNCEMENT
+}
+
+enum DiscoveryStatus {
+  NEW
+  AUTO_APPLIED
+  QUEUED
+  APPROVED
+  REJECTED
+  DUPLICATE
+  INVALID
+  IGNORED
+}
+
+enum ChangeType {
+  PRICE
+  STOCK
+  AFFILIATE_LINK
+  NEW_LISTING
+  NEW_MODEL
+  NEW_GENERATION
+  SPEC_CHANGE
+  NEW_COLOURWAY
+  DESCRIPTION
+  RELEASE_INFO
+  DISCONTINUED
+  EXPERT_REVIEW
+  BUYING_GUIDE
+  PERFORMANCE_ASSESSMENT
+}
+
+enum PublishingMode {
+  AUTO
+  APPROVAL
+  EDITORIAL
+}
+
+enum QueueStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ReviewMediaKind {
+  PHOTO
+  VIDEO
+}
+
+enum CommentStatus {
+  VISIBLE
+  HIDDEN
+}
+
+enum AlertStatus {
+  ACTIVE
+  TRIGGERED
+  CANCELLED
+}
+
+enum ArticleType {
+  REVIEW
+  BUYING_GUIDE
+  COMPARISON
+  BRAND
+  TECHNOLOGY
+  RELEASE
+  RANKING
+  PRICE_GUIDE
+}
+
+enum ArticleStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum SubscriberStatus {
+  PENDING
+  CONFIRMED
+  UNSUBSCRIBED
+}
+
+enum EmailStatus {
+  QUEUED
+  SENT
+  FAILED
+  NOT_CONFIGURED
+}
+
+enum TokenType {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+// ─────────────────────────────── Identity ───────────────────────────────
+
+model Role {
+  id          String           @id @default(cuid())
+  key         String           @unique // user | editor | admin | super_admin
+  name        String
+  description String?
+  permissions RolePermission[]
+  users       User[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  key         String           @unique // e.g. products.write
+  description String?
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model User {
+  id              String             @id @default(cuid())
+  email           String             @unique
+  emailVerifiedAt DateTime?
+  passwordHash    String?
+  name            String?
+  roleId          String
+  role            Role               @relation(fields: [roleId], references: [id])
+  googleId        String?            @unique
+  disabledAt      DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  lastLoginAt     DateTime?
+  profile         UserProfile?
+  adminUser       AdminUser?
+  sessions        Session[]
+  tokens          AuthToken[]
+  wishlists       Wishlist[]
+  comparisons     Comparison[]
+  reviews         Review[]
+  reviewVotes     ReviewVote[]
+  reviewReports   ReviewReport[]
+  reviewComments  ReviewComment[]
+  commentLikes    ReviewCommentLike[]
+  commentReports  ReviewCommentReport[]
+  priceAlerts     PriceAlert[]
+  notifications   Notification[]
+  articles        Article[]
+  recommendations AiRecommendation[]
+  auditLogs       AuditLog[]
+
+  @@index([roleId])
+  @@map("users")
+}
+
+model UserProfile {
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName        String?
+  bio                String?
+  avatarUrl          String?
+  runningExperience  String?
+  weeklyKm           Int?
+  shoeSizeUk         Decimal?  @db.Decimal(4, 1)
+  favouriteBrandIds  String[]
+  notifyPriceDrops   Boolean   @default(true)
+  notifyNewReleases  Boolean   @default(true)
+  notifyWishlist     Boolean   @default(true)
+  notifyEmail        Boolean   @default(true)
+  marketingConsentAt DateTime?
+  /// Opt-in public runner profile at /runners/[publicHandle]. Off by default; the handle is random, never the id or email.
+  publicProfile      Boolean   @default(false)
+  publicHandle       String?   @unique
+  publicBio          String?
+  city               String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@map("user_profiles")
+}
+
+model AdminUser {
+  id                String    @id @default(cuid())
+  userId            String    @unique
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title             String?
+  receivesOpsEmail  Boolean   @default(true)
+  lastAdminActionAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@map("admin_users")
+}
+
+model Session {
+  id        String   @id // sha256 of the session token
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  ipHash    String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model AuthToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      TokenType
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, type])
+  @@map("auth_tokens")
+}
+
+// ─────────────────────────────── Catalogue ───────────────────────────────
+
+model Brand {
+  id          String        @id @default(cuid())
+  slug        String        @unique
+  name        String        @unique
+  country     String?
+  foundedYear Int?
+  description String?
+  officialUrl String?
+  logoText    String? // wordmark text, we do not copy brand logos
+  accentColor String?
+  isActive    Boolean       @default(true)
+  deletedAt   DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  models      ShoeModel[]
+  sources     BrandSource[]
+  dataSources DataSource[]
+
+  @@map("brands")
+}
+
+model BrandSource {
+  id           String      @id @default(cuid())
+  brandId      String
+  brand        Brand       @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  dataSourceId String?
+  dataSource   DataSource? @relation(fields: [dataSourceId], references: [id], onDelete: SetNull)
+  kind         String // catalogue | press | feed
+  url          String
+  notes        String?
+  createdAt    DateTime    @default(now())
+
+  @@unique([brandId, url])
+  @@map("brand_sources")
+}
+
+model ShoeModel {
+  id          String           @id @default(cuid())
+  brandId     String
+  brand       Brand            @relation(fields: [brandId], references: [id])
+  name        String // e.g. "Pegasus"
+  slug        String           @unique
+  family      String? // e.g. "Gel" line
+  description String?
+  deletedAt   DateTime?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  generations ShoeGeneration[]
+
+  @@unique([brandId, name])
+  @@map("shoe_models")
+}
+
+model ShoeGeneration {
+  id                   String             @id @default(cuid())
+  modelId              String
+  model                ShoeModel          @relation(fields: [modelId], references: [id])
+  name                 String // e.g. "Pegasus 41"
+  fullName             String // e.g. "Nike Pegasus 41"
+  slug                 String             @unique
+  generationLabel      String? // "41", "v14", "3"
+  generationNumber     Int?
+  releaseYear          Int?
+  releaseDate          DateTime?          @db.Date
+  releaseStatus        ReleaseStatus      @default(RELEASED)
+  gender               Gender             @default(UNISEX)
+  description          String?
+  officialUrl          String?
+  countryAvailability  String[]
+  previousGenerationId String?            @unique
+  previousGeneration   ShoeGeneration?    @relation("GenerationLineage", fields: [previousGenerationId], references: [id])
+  nextGeneration       ShoeGeneration?    @relation("GenerationLineage")
+  dataOrigin           DataOrigin         @default(MANUAL)
+  verificationStatus   VerificationStatus @default(PENDING)
+  publishStatus        PublishStatus      @default(DRAFT)
+  isSponsored          Boolean            @default(false)
+  // derived caches — recomputed from listings / reviews / analytics, never edited directly
+  popularityScore      Int                @default(0)
+  avgRating            Decimal?           @db.Decimal(3, 2)
+  reviewCount          Int                @default(0)
+  lowestPrice          Decimal?           @db.Decimal(10, 2)
+  lowestPriceMrp       Decimal?           @db.Decimal(10, 2)
+  lowestPriceListingId String?
+  lastPriceCheckAt     DateTime?
+  lowestObservedPrice  Decimal?           @db.Decimal(10, 2) // min of recorded price_history (cache)
+  fitSizing            String? // RUNS_SMALL | TRUE_TO_SIZE | RUNS_LARGE (editorial)
+  fitToeBox            String? // NARROW | STANDARD | ROOMY (editorial)
+  fitNotes             String? // editorial fit guidance
+  searchText           String?            @map("search_text") // maintained by runspec_refresh_search_text()
+  deletedAt            DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  specification    ShoeSpecification?
+  specSources      SpecificationSource[]
+  specHistory      SpecificationHistory[]
+  images           ShoeImage[]
+  variants         ShoeVariant[]
+  categories       ShoeCategory[]
+  listings         RetailerListing[]
+  priceHistory     PriceHistory[]
+  reviews          Review[]
+  assessments      PerformanceAssessment[]
+  wishlistItems    WishlistItem[]
+  comparisonItems  ComparisonItem[]
+  priceAlerts      PriceAlert[]
+  discoveryMatches DiscoveryRecord[]
+  videos           ShoeVideo[]
+  socialPosts      SocialPostShoe[]
+
+  @@index([modelId])
+  @@index([publishStatus, releaseDate])
+  @@index([lowestPrice])
+  @@map("shoe_generations")
+}
+
+model ShoeSpecification {
+  id                String           @id @default(cuid())
+  generationId      String           @unique
+  generation        ShoeGeneration   @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  version           Int              @default(1)
+  weightGrams       Int?
+  weightReference   String? // e.g. "Men's UK 9"
+  heelStackMm       Decimal?         @db.Decimal(4, 1)
+  forefootStackMm   Decimal?         @db.Decimal(4, 1)
+  dropMm            Decimal?         @db.Decimal(4, 1)
+  midsoleMaterial   String?
+  midsoleTechnology String?
+  outsoleMaterial   String?
+  upperMaterial     String?
+  cushioning        CushioningLevel?
+  stability         StabilityLevel?
+  pronationGuidance String?
+  widthOptions      WidthOption[]
+  waterproof        Boolean?
+  rockPlate         Boolean?
+  plateType         PlateType?
+  removableInsole   Boolean?
+  flexibility       String?
+  surfaces          Surface[]
+  usages            Usage[]
+  availableSizes    String[]
+  updatedAt         DateTime         @updatedAt
+  createdAt         DateTime         @default(now())
+
+  @@map("shoe_specifications")
+}
+
+model SpecificationSource {
+  id                 String             @id @default(cuid())
+  generationId       String
+  generation         ShoeGeneration     @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  field              String
+  origin             DataOrigin
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id], onDelete: SetNull)
+  sourceUrl          String?
+  verificationStatus VerificationStatus @default(PENDING)
+  note               String?
+  recordedAt         DateTime           @default(now())
+
+  @@unique([generationId, field])
+  @@map("specification_sources")
+}
+
+/// Append-only change log for every important catalogue data change.
+model SpecificationHistory {
+  id             String          @id @default(cuid())
+  generationId   String?
+  generation     ShoeGeneration? @relation(fields: [generationId], references: [id], onDelete: SetNull)
+  entityType     String // specification | generation | model | listing
+  entityId       String
+  field          String
+  previousValue  Json?
+  newValue       Json?
+  origin         DataOrigin
+  dataSourceId   String?
+  sourceUrl      String?
+  approvalStatus QueueStatus     @default(APPROVED)
+  approvedById   String?
+  queueItemId    String?
+  changedAt      DateTime        @default(now())
+
+  @@index([generationId, changedAt])
+  @@index([entityType, entityId])
+  @@map("specification_history")
+}
+
+model PerformanceAssessment {
+  id           String         @id @default(cuid())
+  generationId String
+  generation   ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  dimension    String // cushioning | responsiveness | stability | grip | durability | comfort | breathability | flexibility | long_distance | speed
+  score        Int? // 1–10 where applicable
+  label        String?
+  basis        DataOrigin // MANUFACTURER(OFFICIAL) / LAB / EDITORIAL / USER aggregate
+  evidence     String?
+  authorId     String?
+  status       QueueStatus    @default(PENDING)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@unique([generationId, dimension, basis])
+  @@map("performance_assessments")
+}
+
+model ShoeImage {
+  id           String         @id @default(cuid())
+  generationId String
+  generation   ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  variantId    String?
+  variant      ShoeVariant?   @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  url          String
+  alt          String
+  credit       String?
+  licence      String?
+  position     Int            @default(0)
+  createdAt    DateTime       @default(now())
+
+  @@index([generationId])
+  @@map("shoe_images")
+}
+
+model ShoeVariant {
+  id           String            @id @default(cuid())
+  generationId String
+  generation   ShoeGeneration    @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  colourway    String
+  styleCode    String?
+  gender       Gender?
+  status       ReleaseStatus     @default(RELEASED)
+  dataOrigin   DataOrigin        @default(MANUAL)
+  createdAt    DateTime          @default(now())
+  images       ShoeImage[]
+  sizes        ShoeSize[]
+  listings     RetailerListing[]
+
+  @@unique([generationId, colourway])
+  @@map("shoe_variants")
+}
+
+model ShoeSize {
+  id        String      @id @default(cuid())
+  variantId String
+  variant   ShoeVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  system    String // UK | US | EU
+  value     String
+  width     WidthOption @default(STANDARD)
+
+  @@unique([variantId, system, value, width])
+  @@map("shoe_sizes")
+}
+
+model Category {
+  id          String         @id @default(cuid())
+  slug        String         @unique
+  name        String
+  kind        String // run_type | surface | audience
+  description String?
+  position    Int            @default(0)
+  shoes       ShoeCategory[]
+  guides      BuyingGuide[]
+
+  @@map("categories")
+}
+
+model ShoeCategory {
+  generationId String
+  categoryId   String
+  generation   ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  category     Category       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([generationId, categoryId])
+  @@index([categoryId])
+  @@map("shoe_categories")
+}
+
+// ─────────────────────────────── Retail & prices ───────────────────────────────
+
+model Retailer {
+  id               String                @id @default(cuid())
+  slug             String                @unique
+  name             String
+  websiteUrl       String
+  allowedDomains   String[] // URL validation allow-list
+  country          String                @default("IN")
+  affiliateProgram String?
+  isActive         Boolean               @default(true)
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  integrations     RetailerIntegration[]
+  listings         RetailerListing[]
+  priceHistory     PriceHistory[]
+  dataSources      DataSource[]
+
+  @@map("retailers")
+}
+
+model RetailerIntegration {
+  id           String     @id @default(cuid())
+  retailerId   String
+  retailer     Retailer   @relation(fields: [retailerId], references: [id], onDelete: Cascade)
+  dataSourceId String
+  dataSource   DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Cascade)
+  purpose      String // prices | stock | discovery | affiliate_links
+  createdAt    DateTime   @default(now())
+
+  @@unique([retailerId, dataSourceId, purpose])
+  @@map("retailer_integrations")
+}
+
+model RetailerListing {
+  id              String           @id @default(cuid())
+  retailerId      String
+  retailer        Retailer         @relation(fields: [retailerId], references: [id])
+  generationId    String?
+  generation      ShoeGeneration?  @relation(fields: [generationId], references: [id], onDelete: SetNull)
+  variantId       String?
+  variant         ShoeVariant?     @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  externalId      String // ASIN, FSN, SKU
+  title           String
+  url             String
+  affiliateUrl    String?
+  imageUrl        String?
+  mrp             Decimal?         @db.Decimal(10, 2)
+  price           Decimal?         @db.Decimal(10, 2)
+  currency        String           @default("INR")
+  inStock         Boolean?
+  sizesAvailable  String[]
+  status          ListingStatus    @default(PENDING_MATCH)
+  verified        Boolean          @default(false)
+  dataSourceId    String?
+  dataSource      DataSource?      @relation(fields: [dataSourceId], references: [id], onDelete: SetNull)
+  lastCheckedAt   DateTime?
+  lastChangedAt   DateTime?
+  lastLinkCheckAt DateTime?
+  linkCheckStatus Int?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  priceHistory    PriceHistory[]
+  stockHistory    StockHistory[]
+  clicks          AffiliateClick[]
+
+  @@unique([retailerId, externalId])
+  @@index([generationId, status])
+  @@map("retailer_listings")
+}
+
+model PriceHistory {
+  id            String          @id @default(cuid())
+  listingId     String
+  listing       RetailerListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  generationId  String?
+  generation    ShoeGeneration? @relation(fields: [generationId], references: [id], onDelete: SetNull)
+  retailerId    String
+  retailer      Retailer        @relation(fields: [retailerId], references: [id])
+  size          String?
+  mrp           Decimal?        @db.Decimal(10, 2)
+  price         Decimal         @db.Decimal(10, 2)
+  discountPct   Decimal?        @db.Decimal(5, 2)
+  currency      String
+  sourceUrl     String
+  dataSourceId  String?
+  syncJobId     String?
+  previousPrice Decimal?        @db.Decimal(10, 2)
+  dropPct       Decimal?        @db.Decimal(5, 2) // vs trailing median, when a drop
+  genuineDrop   Boolean         @default(false)
+  recordedAt    DateTime        @default(now())
+
+  @@index([genuineDrop, recordedAt])
+  @@index([generationId, recordedAt])
+  @@index([listingId, recordedAt])
+  @@map("price_history")
+}
+
+model StockHistory {
+  id         String          @id @default(cuid())
+  listingId  String
+  listing    RetailerListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  inStock    Boolean
+  sizes      String[]
+  syncJobId  String?
+  recordedAt DateTime        @default(now())
+
+  @@index([listingId, recordedAt])
+  @@map("stock_history")
+}
+
+model AffiliateClick {
+  id           String           @id @default(cuid())
+  listingId    String?
+  listing      RetailerListing? @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  kind         String           @default("listing") // listing | search (retailer search deep link)
+  retailerId   String
+  generationId String?
+  userId       String?
+  sessionKey   String?
+  referrerPath String?
+  ipHash       String?
+  createdAt    DateTime         @default(now())
+
+  @@index([createdAt])
+  @@index([retailerId, createdAt])
+  @@map("affiliate_clicks")
+}
+
+/// Conversions imported from affiliate network reports (never estimated).
+model AffiliateConversion {
+  id          String   @id @default(cuid())
+  retailerId  String
+  externalRef String
+  amount      Decimal  @db.Decimal(10, 2)
+  commission  Decimal  @db.Decimal(10, 2)
+  currency    String   @default("INR")
+  brandName   String?
+  occurredAt  DateTime
+  importedAt  DateTime @default(now())
+
+  @@unique([retailerId, externalRef])
+  @@map("affiliate_conversions")
+}
+
+model PriceAlert {
+  id                 String         @id @default(cuid())
+  userId             String
+  user               User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  generationId       String
+  generation         ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  size               String?
+  targetPrice        Decimal        @db.Decimal(10, 2)
+  status             AlertStatus    @default(ACTIVE)
+  triggeredAt        DateTime?
+  triggeredPrice     Decimal?       @db.Decimal(10, 2)
+  triggeredListingId String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@index([status, generationId])
+  @@map("price_alerts")
+}
+
+// ─────────────────────────────── Community ───────────────────────────────
+
+model Review {
+  id                String         @id @default(cuid())
+  userId            String
+  user              User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  generationId      String
+  generation        ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  overall           Int
+  title             String
+  body              String
+  runningExperience String?
+  weeklyKm          Int?
+  dateOfUse         DateTime?      @db.Date
+  kmUsed            Int?
+  sizing            String? // small | true | large — reviewer's sizing experience
+  verifiedPurchase  Boolean        @default(false)
+  status            ReviewStatus   @default(PENDING)
+  moderationNote    String?
+  helpfulCount      Int            @default(0)
+  commentCount      Int            @default(0)
+  reportCount       Int            @default(0)
+  deletedAt         DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  ratings           ReviewRating[]
+  votes             ReviewVote[]
+  reports           ReviewReport[]
+  media             ReviewMedia[]
+  comments          ReviewComment[]
+
+  @@unique([userId, generationId])
+  @@index([generationId, status])
+  @@map("reviews")
+}
+
+model ReviewRating {
+  id       String @id @default(cuid())
+  reviewId String
+  review   Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  aspect   String // comfort | fit | cushioning | grip | durability | breathability | performance
+  score    Int
+
+  @@unique([reviewId, aspect])
+  @@map("review_ratings")
+}
+
+model ReviewVote {
+  reviewId  String
+  userId    String
+  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([reviewId, userId])
+  @@map("review_votes")
+}
+
+model ReviewReport {
+  id        String   @id @default(cuid())
+  reviewId  String
+  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reason    String
+  resolved  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([reviewId, userId])
+  @@map("review_reports")
+}
+
+/// Runner-submitted photo (uploaded through /api/uploads/review-photo) or YouTube video, moderated with its review.
+model ReviewMedia {
+  id        String          @id @default(cuid())
+  reviewId  String
+  review    Review          @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  kind      ReviewMediaKind
+  url       String? // PHOTO: our storage URL
+  youtubeId String? // VIDEO: 11-char YouTube id
+  caption   String?
+  width     Int?
+  height    Int?
+  position  Int             @default(0)
+  createdAt DateTime        @default(now())
+
+  @@index([reviewId, position])
+  @@map("review_media")
+}
+
+model ReviewComment {
+  id          String              @id @default(cuid())
+  reviewId    String
+  review      Review              @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentId    String?
+  parent      ReviewComment?      @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     ReviewComment[]     @relation("CommentReplies")
+  body        String
+  status      CommentStatus       @default(VISIBLE)
+  likeCount   Int                 @default(0)
+  reportCount Int                 @default(0)
+  deletedAt   DateTime?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  likes       ReviewCommentLike[]
+  reports     ReviewCommentReport[]
+
+  @@index([reviewId, createdAt])
+  @@index([status, reportCount])
+  @@map("review_comments")
+}
+
+model ReviewCommentLike {
+  commentId String
+  userId    String
+  comment   ReviewComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+
+  @@id([commentId, userId])
+  @@map("review_comment_likes")
+}
+
+model ReviewCommentReport {
+  id        String        @id @default(cuid())
+  commentId String
+  comment   ReviewComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reason    String
+  resolved  Boolean       @default(false)
+  createdAt DateTime      @default(now())
+
+  @@unique([commentId, userId])
+  @@map("review_comment_reports")
+}
+
+model Wishlist {
+  id        String         @id @default(cuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String         @default("My wishlist")
+  createdAt DateTime       @default(now())
+  items     WishlistItem[]
+
+  @@index([userId])
+  @@map("wishlists")
+}
+
+model WishlistItem {
+  id            String         @id @default(cuid())
+  wishlistId    String
+  wishlist      Wishlist       @relation(fields: [wishlistId], references: [id], onDelete: Cascade)
+  generationId  String
+  generation    ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  preferredSize String?
+  createdAt     DateTime       @default(now())
+
+  @@unique([wishlistId, generationId])
+  @@map("wishlist_items")
+}
+
+model Comparison {
+  id        String           @id @default(cuid())
+  shareKey  String           @unique
+  userId    String?
+  user      User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  title     String?
+  saved     Boolean          @default(false)
+  viewCount Int              @default(0)
+  createdAt DateTime         @default(now())
+  items     ComparisonItem[]
+
+  @@index([userId])
+  @@map("comparisons")
+}
+
+model ComparisonItem {
+  id           String         @id @default(cuid())
+  comparisonId String
+  comparison   Comparison     @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+  generationId String
+  generation   ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  position     Int
+
+  @@unique([comparisonId, generationId])
+  @@map("comparison_items")
+}
+
+model AiRecommendation {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  sessionKey String?
+  answers    Json
+  results    Json // [{generationId, score, reasons, limitations}]
+  narrative  String?
+  engine     String // "weighted-v1" (+ "llm-summary" when enabled)
+  createdAt  DateTime @default(now())
+
+  @@map("ai_recommendations")
+}
+
+model Notification {
+  id          String       @id @default(cuid())
+  userId      String
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        String // price_drop | new_release | wishlist | admin.* | system
+  title       String
+  body        String
+  link        String?
+  severity    String       @default("info")
+  readAt      DateTime?
+  emailStatus EmailStatus?
+  dedupeKey   String?
+  createdAt   DateTime     @default(now())
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+// ─────────────────────────────── CMS ───────────────────────────────
+
+model Article {
+  id             String            @id @default(cuid())
+  slug           String            @unique
+  type           ArticleType
+  title          String
+  excerpt        String?
+  bodyMd         String
+  coverImageUrl  String?
+  seoTitle       String?
+  seoDescription String?
+  status         ArticleStatus     @default(DRAFT)
+  publishAt      DateTime?
+  publishedAt    DateTime?
+  authorId       String?
+  author         User?             @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  isSponsored    Boolean           @default(false)
+  generationIds  String[]
+  deletedAt      DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  revisions      ArticleRevision[]
+  buyingGuide    BuyingGuide?
+
+  @@index([status, publishedAt])
+  @@map("articles")
+}
+
+model ArticleRevision {
+  id        String   @id @default(cuid())
+  articleId String
+  article   Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  title     String
+  bodyMd    String
+  editorId  String?
+  createdAt DateTime @default(now())
+
+  @@index([articleId, createdAt])
+  @@map("article_revisions")
+}
+
+model BuyingGuide {
+  id           String    @id @default(cuid())
+  articleId    String    @unique
+  article      Article   @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  categoryId   String?
+  category     Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  audience     String?
+  budgetMaxInr Int?
+
+  @@map("buying_guides")
+}
+
+model NewsletterSubscriber {
+  id               String           @id @default(cuid())
+  email            String           @unique
+  topics           String[]
+  status           SubscriberStatus @default(PENDING)
+  confirmTokenHash String?          @unique
+  unsubscribeToken String           @unique
+  confirmedAt      DateTime?
+  unsubscribedAt   DateTime?
+  createdAt        DateTime         @default(now())
+
+  @@map("newsletter_subscribers")
+}
+
+model EmailOutbox {
+  id        String      @id @default(cuid())
+  to        String
+  subject   String
+  html      String
+  text      String
+  category  String
+  status    EmailStatus @default(QUEUED)
+  attempts  Int         @default(0)
+  lastError String?
+  sentAt    DateTime?
+  createdAt DateTime    @default(now())
+
+  @@index([status, createdAt])
+  @@map("email_outbox")
+}
+
+model ContactMessage {
+  id        String   @id @default(cuid())
+  name      String
+  email     String
+  topic     String
+  message   String
+  handled   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@map("contact_messages")
+}
+
+model AnalyticsEvent {
+  id         String   @id @default(cuid())
+  type       String // page_view | search | compare | shoe_view | advisor | signup | affiliate_click
+  path       String?
+  userId     String?
+  sessionKey String?
+  entityId   String?
+  props      Json?
+  createdAt  DateTime @default(now())
+
+  @@index([type, createdAt])
+  @@index([entityId])
+  @@map("analytics_events")
+}
+
+model Placement {
+  id           String   @id @default(cuid())
+  slot         String // homepage_featured | category_banner
+  generationId String?
+  label        String   @default("Sponsored")
+  sponsorName  String
+  startsAt     DateTime
+  endsAt       DateTime
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  @@map("placements")
+}
+
+// ─────────────────────────────── Data intelligence ───────────────────────────────
+
+model DataSource {
+  id                 String                @id @default(cuid())
+  key                String                @unique
+  name               String
+  type               DataSourceType
+  connector          ConnectorKind
+  endpoint           String?
+  authMethod         String // none | aws_sigv4 | header_token | basic | manual
+  credentialEnvKeys  String[] // names of env vars only — values never stored in DB
+  config             Json                  @default("{}")
+  brandId            String?
+  brand              Brand?                @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  retailerId         String?
+  retailer           Retailer?             @relation(fields: [retailerId], references: [id], onDelete: SetNull)
+  enabled            Boolean               @default(true)
+  rateLimitPerMinute Int                   @default(30)
+  isApproved         Boolean               @default(false) // terms reviewed and approved by admin
+  lastSuccessAt      DateTime?
+  lastAttemptAt      DateTime?
+  lastError          String?
+  lastErrorAt        DateTime?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  integrations       RetailerIntegration[]
+  brandSources       BrandSource[]
+  discoveries        DiscoveryRecord[]
+  syncJobs           SyncJob[]
+  listings           RetailerListing[]
+  specSources        SpecificationSource[]
+
+  @@map("data_sources")
+}
+
+model DiscoveryRecord {
+  id                  String                  @id @default(cuid())
+  dataSourceId        String
+  dataSource          DataSource              @relation(fields: [dataSourceId], references: [id], onDelete: Cascade)
+  syncJobId           String?
+  type                DiscoveryType
+  externalId          String?
+  rawTitle            String
+  sourceUrl           String?
+  payload             Json
+  payloadHash         String
+  brandId             String?
+  parsedModel         String?
+  parsedGeneration    String?
+  matchedGenerationId String?
+  matchedGeneration   ShoeGeneration?         @relation(fields: [matchedGenerationId], references: [id], onDelete: SetNull)
+  duplicateOfId       String?
+  confidence          Decimal?                @db.Decimal(4, 3)
+  validationIssues    Json                    @default("[]")
+  status              DiscoveryStatus         @default(NEW)
+  createdAt           DateTime                @default(now())
+  updatedAt           DateTime                @updatedAt
+  queueItems          VerificationQueueItem[]
+
+  @@unique([dataSourceId, payloadHash])
+  @@index([status, createdAt])
+  @@index([type, createdAt])
+  @@map("discovery_records")
+}
+
+model VerificationQueueItem {
+  id                String           @id @default(cuid())
+  discoveryRecordId String?
+  discoveryRecord   DiscoveryRecord? @relation(fields: [discoveryRecordId], references: [id], onDelete: SetNull)
+  changeType        ChangeType
+  mode              PublishingMode
+  entityType        String // generation | specification | model | article | assessment
+  entityId          String?
+  title             String
+  currentData       Json?
+  proposedData      Json
+  conflicts         Json             @default("[]")
+  sourceUrl         String?
+  dataSourceId      String?
+  priority          Int              @default(0)
+  status            QueueStatus      @default(PENDING)
+  reviewedById      String?
+  reviewedAt        DateTime?
+  reviewNote        String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  @@index([status, createdAt])
+  @@map("verification_queue")
+}
+
+model PublishingRule {
+  id                    String         @id @default(cuid())
+  changeType            ChangeType     @unique
+  mode                  PublishingMode
+  requireVerifiedSource Boolean        @default(true)
+  description           String?
+  updatedById           String?
+  updatedAt             DateTime       @updatedAt
+
+  @@map("publishing_rules")
+}
+
+model JobSchedule {
+  id          String   @id @default(cuid())
+  jobType     JobType  @unique
+  cron        String
+  enabled     Boolean  @default(true)
+  maxAttempts Int      @default(3)
+  backoffMs   Int      @default(60000)
+  description String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("job_schedules")
+}
+
+model SyncJob {
+  id               String      @id @default(cuid())
+  jobType          JobType
+  dataSourceId     String?
+  dataSource       DataSource? @relation(fields: [dataSourceId], references: [id], onDelete: SetNull)
+  trigger          JobTrigger  @default(SCHEDULED)
+  status           JobStatus   @default(QUEUED)
+  attempt          Int         @default(1)
+  queueJobId       String?
+  retryOfId        String?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  recordsProcessed Int         @default(0)
+  recordsCreated   Int         @default(0)
+  recordsUpdated   Int         @default(0)
+  errorCount       Int         @default(0)
+  errorMessage     String?
+  createdAt        DateTime    @default(now())
+  logs             SyncLog[]
+
+  @@index([jobType, createdAt])
+  @@index([status, createdAt])
+  @@index([dataSourceId, createdAt])
+  @@map("sync_jobs")
+}
+
+model SyncLog {
+  id        String   @id @default(cuid())
+  syncJobId String
+  syncJob   SyncJob  @relation(fields: [syncJobId], references: [id], onDelete: Cascade)
+  level     LogLevel
+  message   String
+  context   Json?
+  createdAt DateTime @default(now())
+
+  @@index([syncJobId, createdAt])
+  @@map("sync_logs")
+}
+
+model AppSetting {
+  key         String   @id
+  value       Json
+  description String?
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("app_settings")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ipHash     String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model ShoeVideo {
+  id           String         @id @default(cuid())
+  generationId String
+  generation   ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  provider     String         @default("youtube")
+  videoId      String
+  title        String
+  creator      String?
+  kind         String         @default("review") // review | inhand | brand
+  position     Int            @default(0)
+  createdAt    DateTime       @default(now())
+
+  @@unique([generationId, provider, videoId])
+  @@map("shoe_videos")
+}
+
+/**
+ * Retail sale events (dates entered by admins once retailers announce them — never guessed).
+ */
+model SaleEvent {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String
+  retailerId  String?
+  startsAt    DateTime?
+  endsAt      DateTime?
+  description String
+  tips        String?
+  photo       String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("sale_events")
+}
+
+/// Posts synced from the brand's own Instagram account (read-only mirror; the account owner publishes on Instagram).
+model SocialPost {
+  id         String           @id @default(cuid())
+  platform   String           @default("INSTAGRAM")
+  externalId String           @unique
+  mediaType  String
+  caption    String?
+  imageUrl   String?
+  permalink  String
+  postedAt   DateTime
+  hidden     Boolean          @default(false)
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  shoes      SocialPostShoe[]
+
+  @@index([platform, hidden, postedAt])
+  @@map("social_posts")
+}
+
+model SocialPostShoe {
+  postId       String
+  post         SocialPost     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  generationId String
+  generation   ShoeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@id([postId, generationId])
+  @@index([generationId])
+  @@map("social_post_shoes")
+}

@@ -1,0 +1,85 @@
+# Production on a single VPS: HTTPS (Caddy + Let's Encrypt), PostgreSQL, Redis, web, worker and daily backups.
+# Usage (see docs/VPS.md):  ./deploy/deploy.sh      — build and (re)start everything
+# Nothing but Caddy is reachable from the internet: the database and Redis have no public ports.
+name: imarunner
+
+x-app: &app
+  image: imarunner-app:latest
+  env_file: .env
+  environment:
+    NODE_ENV: production
+    DATABASE_URL: postgresql://runspec:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/runspec
+    REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    # Reachable only from this server itself (127.0.0.1), for the site build. Not open to the internet.
+    ports: ["127.0.0.1:5432:5432"]
+    environment: { POSTGRES_USER: runspec, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}", POSTGRES_DB: runspec }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "runspec"], interval: 5s, retries: 20 }
+    restart: unless-stopped
+    shm_size: 256mb
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck: { test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"], interval: 5s, retries: 20 }
+    environment: { REDIS_PASSWORD: "${REDIS_PASSWORD}" }
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    image: imarunner-tools:latest
+    build: { context: ., target: tools }
+    command: ["npx", "prisma", "migrate", "deploy"]
+    restart: "no"
+    depends_on: { postgres: { condition: service_healthy } }
+
+  web:
+    <<: *app
+    build:
+      context: .
+      target: runtime
+      network: host            # lets the build reach the database on 127.0.0.1
+      args: { APP_URL: "${APP_URL:?set APP_URL in .env}" }
+      secrets: [database_url]
+    volumes: [uploads:/app/public/uploads, nextcache:/app/.next/cache]
+    expose: ["3000"]
+    depends_on: { migrate: { condition: service_completed_successfully }, redis: { condition: service_healthy } }
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], interval: 30s, timeout: 10s, start_period: 40s, retries: 3 }
+
+  worker:
+    <<: *app
+    command: ["npm", "run", "worker"]
+    volumes: [uploads:/app/public/uploads]
+    depends_on: { migrate: { condition: service_completed_successfully }, redis: { condition: service_healthy } }
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment: { DOMAIN: "${DOMAIN:?set DOMAIN in .env}", ACME_EMAIL: "${ACME_EMAIL:?set ACME_EMAIL in .env}" }
+    volumes: [./deploy/Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
+    depends_on: [web]
+    restart: unless-stopped
+
+  backup:
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: "${POSTGRES_PASSWORD}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-14}"
+      BACKUP_HOUR_UTC: "${BACKUP_HOUR_UTC:-21}"   # 21:00 UTC = 02:30 IST next morning (minute below)
+      BACKUP_MINUTE: "${BACKUP_MINUTE:-0}"
+    volumes: [./backups:/backups, uploads:/uploads:ro, ./deploy/backup-loop.sh:/backup-loop.sh:ro]
+    entrypoint: ["sh", "/backup-loop.sh"]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: unless-stopped
+
+secrets:
+  database_url: { environment: BUILD_DATABASE_URL }   # set by deploy/deploy.sh for the build only
+
+volumes: { pgdata: {}, redisdata: {}, uploads: {}, nextcache: {}, caddy_data: {}, caddy_config: {} }
